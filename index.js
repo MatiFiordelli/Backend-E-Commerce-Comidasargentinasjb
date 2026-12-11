@@ -1,48 +1,79 @@
 import express from 'express'
 import cors from 'cors'
-import mysqlConnection, { con } from './mysqlConnection.js'
+import connectMongo from './mongoConnection.js'
+import Product from './Product.js'
 
-    const app = express()
-    app.use(cors())
-    const port = process.env.port
+const app = express()
+app.use(cors())
+const port = process.env.PORT || process.env.port || 3001
 
-    app.get('/', (req, res)=>{
-        res.send('Welcome')
+// Mantiene el formato de respuesta de la API vieja (image_url e id),
+// así el frontend no necesita cambios.
+const toApi = (p) => ({
+  name: p.name,
+  description: p.description,
+  price: p.price,
+  type: p.type,
+  image_url: p.imageUrl,
+  id: p.legacyId,
+})
+
+// Escapa caracteres especiales para usar el texto buscado dentro de un regex
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const handleError = (res, err) => {
+  console.error(err)
+  res.status(500).json({ error: 'Database error' })
+}
+
+app.get('/', (req, res) => {
+  res.send('Welcome')
+})
+
+// /breads, /empanadas, /canastitas, /pides
+const typeRoute = (type) => {
+  app.get(`/${type.toLowerCase()}`, async (req, res) => {
+    try {
+      const products = await Product.find({ type }).sort({ legacyId: 1 }).lean()
+      res.json(products.map(toApi))
+    } catch (err) {
+      handleError(res, err)
+    }
+  })
+}
+;['Breads', 'Empanadas', 'Canastitas', 'Pides'].forEach(typeRoute)
+
+// /:search  -> términos separados por "+", busca en name y description (OR)
+// Debe ir DESPUÉS de las rutas por tipo, porque captura cualquier path.
+app.get('/:search', async (req, res) => {
+  try {
+    const terms = req.params.search
+      .split('+')
+      .map((t) => t.trim())
+      .filter(Boolean)
+
+    if (!terms.length) return res.json([])
+
+    const conditions = terms.flatMap((t) => {
+      const rx = new RegExp(escapeRegex(t), 'i') // 'i' = sin distinguir mayúsculas, como LIKE
+      return [{ name: rx }, { description: rx }]
     })
 
-    const routes = (term, option) => {
-        if (mysqlConnection){
-            let querySelector = (req) => {
-                if(option === 'type') return `SELECT * FROM Products WHERE type='${term}'`
-                if(option === 'search') {
-                    const searchTermArray = req.params.search.split('+')
-                    let conditionConcat = ''
-                    const lastPosition = Object.keys(searchTermArray).length-1
+    const products = await Product.find({ $or: conditions }).sort({ legacyId: 1 }).lean()
+    res.json(products.map(toApi))
+  } catch (err) {
+    handleError(res, err)
+  }
+})
 
-                    for (const i in searchTermArray){
-                        conditionConcat += `name LIKE '%${searchTermArray[i]}%' OR `
-                        conditionConcat += `description LIKE '%${searchTermArray[i]}%'`
-                        if (i != lastPosition) conditionConcat += " OR "
-                    }
-                    return `SELECT * FROM Products WHERE ${conditionConcat}`
-                }
-            }
-            
-            app.get(`/${term.toLowerCase()}`, (req, res)=>{
-                const query = con.query(querySelector(req), (err, result, fields)=>{
-                    if (err) throw err
-                    res.json(result)
-                    /* con.end() */
-                })
-            })
-        } else {
-            console.log('hubo un problema de coneccion a la base de datos')
-        }
-    }
-    routes('Breads', 'type')
-    routes('Empanadas', 'type')
-    routes('Canastitas', 'type')
-    routes('Pides', 'type')
-    routes(':search', 'search')
+const start = async () => {
+  try {
+    await connectMongo()
+    app.listen(port, () => console.log('server online'))
+  } catch (err) {
+    console.error('hubo un problema de conexión a la base de datos', err)
+    process.exit(1)
+  }
+}
 
-    app.listen(port || 3001, ()=>console.log('server online'))
+start()
